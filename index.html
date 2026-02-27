@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Chante juste</title>
+<style>
+  body {
+    font-family: Arial, sans-serif;
+    text-align: center;
+    margin-top: 100px;
+  }
+  #frequency {
+    font-size: 48px;
+    margin-top: 20px;
+  }
+  #target {
+    font-size: 24px;
+    margin-top: 10px;
+  }
+  #score {
+    font-size: 32px;
+    margin-top: 20px;
+    color: #2b7a2b;
+  }
+  button {
+    font-size: 20px;
+    padding: 10px 20px;
+  }
+</style>
+</head>
+<body>
+
+<h1>Chante juste! 🎤</h1>
+<button id="toggle">Start</button>
+<div id="target">Note cible: --</div>
+<div id="frequency">-- Hz</div>
+<div id="score">Score: --</div>
+
+<script>
+let audioContext;
+let analyser;
+let microphone;
+let dataArray;
+let animationId;
+let isRunning = false;
+let samples = [];
+
+const button = document.getElementById("toggle");
+const frequencyDisplay = document.getElementById("frequency");
+const targetDisplay = document.getElementById("target");
+const scoreDisplay = document.getElementById("score");
+
+// Gamme chromatique simple (C4 -> C5) incluant dièses
+const NOTES = [
+  { name: 'C4', freq: 261.63 },
+  { name: 'C#4', freq: 277.18 },
+  { name: 'D4', freq: 293.66 },
+  { name: 'D#4', freq: 311.13 },
+  { name: 'E4', freq: 329.63 },
+  { name: 'F4', freq: 349.23 },
+  { name: 'F#4', freq: 369.99 },
+  { name: 'G4', freq: 392.00 },
+  { name: 'G#4', freq: 415.30 },
+  { name: 'A4', freq: 440.00 },
+  { name: 'A#4', freq: 466.16 },
+  { name: 'B4', freq: 493.88 },
+  { name: 'C5', freq: 523.25 }
+];
+
+button.addEventListener("click", async () => {
+  if (!isRunning) {
+    button.disabled = true;
+    await runGame();
+    button.disabled = false;
+  }
+});
+
+async function runGame() {
+  isRunning = true;
+  scoreDisplay.textContent = 'Score: --';
+
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = audioContext.createAnalyser();
+  analyser.fftSize = 2048;
+
+  microphone = audioContext.createMediaStreamSource(stream);
+  microphone.connect(analyser);
+
+  dataArray = new Float32Array(analyser.fftSize);
+
+  // Choisir une note aléatoire
+  const target = NOTES[Math.floor(Math.random() * NOTES.length)];
+  const targetFreq = target.freq;
+  targetDisplay.textContent = `Note cible: ${target.name} — ${targetFreq.toFixed(2)} Hz`;
+
+  // Jouer la note pendant 2s
+  const osc = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = targetFreq;
+  gain.gain.value = 0.12;
+  osc.connect(gain);
+  gain.connect(audioContext.destination);
+  osc.start();
+  await new Promise(r => setTimeout(r, 2000));
+  osc.stop();
+
+  // Écouter pendant 3s et collecter les fréquences
+  samples = [];
+  const listenDuration = 3.0;
+  const listenEnd = audioContext.currentTime + listenDuration;
+  let listening = true;
+
+  function update() {
+    analyser.getFloatTimeDomainData(dataArray);
+    const freq = autoCorrelate(dataArray, audioContext.sampleRate);
+    const now = audioContext.currentTime;
+
+    if (listening) {
+      samples.push({ t: now, f: freq });
+    }
+
+    if (freq !== -1) {
+      frequencyDisplay.textContent = freq.toFixed(2) + " Hz";
+    } else {
+      frequencyDisplay.textContent = "-- Hz";
+    }
+
+    if (now >= listenEnd) {
+      listening = false;
+      finishRound(targetFreq, listenEnd);
+    } else {
+      animationId = requestAnimationFrame(update);
+    }
+  }
+
+  update();
+}
+
+function finishRound(targetFreq, listenEnd) {
+  // On ne prend en compte que la moyenne des 0.5 dernières secondes
+  const windowStart = listenEnd - 0.5;
+  const windowSamples = samples.filter(s => s.t >= windowStart && s.f > 0).map(s => s.f);
+
+  let avgFreq = -1;
+  if (windowSamples.length > 0) {
+    const sum = windowSamples.reduce((a, b) => a + b, 0);
+    avgFreq = sum / windowSamples.length;
+  }
+
+  if (avgFreq === -1) {
+    scoreDisplay.textContent = 'Score: N/A (pas de note détectée)';
+  } else {
+    // Formule demandée: (différence / fréquence de référence) * 10
+    const diff = Math.abs(targetFreq - avgFreq);
+    const score = (diff / targetFreq) * 10;
+    scoreDisplay.textContent = `Score: ${score.toFixed(2)}`;
+  }
+
+  // Nettoyage
+  cancelAnimationFrame(animationId);
+  if (audioContext) {
+    audioContext.close();
+  }
+  frequencyDisplay.textContent = "-- Hz";
+  isRunning = false;
+}
+
+// Autocorrelation basique
+function autoCorrelate(buffer, sampleRate) {
+  const SIZE = buffer.length;
+  let rms = 0;
+
+  for (let i = 0; i < SIZE; i++) {
+    rms += buffer[i] * buffer[i];
+  }
+  rms = Math.sqrt(rms / SIZE);
+
+  if (rms < 0.01) return -1; // signal trop faible
+
+  let r1 = 0, r2 = SIZE - 1;
+  const threshold = 0.2;
+
+  for (let i = 0; i < SIZE / 2; i++) {
+    if (Math.abs(buffer[i]) < threshold) { r1 = i; break; }
+  }
+
+  for (let i = 1; i < SIZE / 2; i++) {
+    if (Math.abs(buffer[SIZE - i]) < threshold) { r2 = SIZE - i; break; }
+  }
+
+  const trimmed = buffer.slice(r1, r2);
+  const newSize = trimmed.length;
+  const c = new Array(newSize).fill(0);
+
+  for (let i = 0; i < newSize; i++) {
+    for (let j = 0; j < newSize - i; j++) {
+      c[i] = c[i] + trimmed[j] * trimmed[j + i];
+    }
+  }
+
+  let d = 0;
+  while (c[d] > c[d + 1]) d++;
+
+  let maxval = -1;
+  let maxpos = -1;
+  for (let i = d; i < newSize; i++) {
+    if (c[i] > maxval) {
+      maxval = c[i];
+      maxpos = i;
+    }
+  }
+
+  if (maxpos === -1) return -1;
+
+  return sampleRate / maxpos;
+}
+</script>
+
+</body>
+</html>
